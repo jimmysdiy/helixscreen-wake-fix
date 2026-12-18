@@ -116,7 +116,7 @@ jobs:
 
       - name: Compile Raspberry Pi framebuffer binary
         run: |
-          docker run --rm -v "$PWD":/src -w /src helixscreen/toolchain-pi             make PLATFORM_TARGET=pi-fbdev HELIX_PACKAGING=1 SKIP_OPTIONAL_DEPS=1 -j2
+          docker run --rm -v "$PWD":/src -w /src helixscreen/toolchain-pi             make PLATFORM_TARGET=pi-fbdev HELIX_PACKAGING=1 SKIP_OPTIONAL_DEPS=1 -j$(nproc)
           sudo chown -R "$(id -u):$(id -g)" build/
 
       - name: Verify executable and checksum
