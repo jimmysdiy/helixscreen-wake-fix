@@ -1,0 +1,49 @@
+name: Build HelixScreen Pi fbdev wake fix
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - name: Check out exact upstream release
+        uses: actions/checkout@v6
+        with:
+          repository: prestonbrown/helixscreen
+          ref: fc308b75496dfd18b85159dd340dc3ffa986d840
+          submodules: false
+          fetch-depth: 1
+
+      - name: Initialize upstream submodules
+        uses: ./.github/actions/init-submodules
+
+      - name: Apply reviewed wake patch
+        shell: bash
+        run: |
+          cat > /tmp/wake-redraw.patch <<'PATCH'
+          diff --git a/src/application/display_sleep_controller.cpp b/src/application/display_sleep_controller.cpp
+          --- a/src/application/display_sleep_controller.cpp
+          +++ b/src/application/display_sleep_controller.cpp
+          @@ -621,25 +621,38 @@
+               lv_display_trigger_activity(nullptr);
+           
+               if (was_sleeping) {
+          -        // Restore the panel output (unblank / power-on / remove overlay) BEFORE
+          -        // the synchronous render below so the framebuffer is ready when LVGL
+          -        // paints — honoring the #303 black-screen-on-wake race.
+          +        // Restore panel output (including removal of the software overlay).
+                   restore_display_output();
+          -
+          -        // Force immediate full render after wake. lv_obj_invalidate() alone only
+          -        // marks dirty regions — the actual render happens on the next timer tick,
+          -        // which can race with framebuffer state changes and leave a black screen
+          -        // on some hardware (#303). lv_refr_now() renders synchronously.
+          +    }
+          +
+          +    // Power the backlight before rendering the first visible frame. Some
+          +    // legacy DSI panels do not display a frame rendered with the backlight off.
