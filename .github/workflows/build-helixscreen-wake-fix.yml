@@ -47,3 +47,92 @@ jobs:
           +
           +    // Power the backlight before rendering the first visible frame. Some
           +    // legacy DSI panels do not display a frame rendered with the backlight off.
+          +    const int brightness = DisplaySettingsManager::instance().user_brightness();
+          +    if (backlight) {
+          +        backlight->set_brightness(brightness);
+          +    }
+          +
+          +    if (was_sleeping) {
+                   lv_obj_invalidate(lv_screen_active());
+                   lv_refr_now(nullptr);
+          -    }
+          -
+          -    // Restore configured brightness from settings
+          -    const int brightness = DisplaySettingsManager::instance().user_brightness();
+          -
+          -    if (backlight) {
+          -        backlight->set_brightness(brightness);
+          -    }
+          +
+          +        // A second, non-blocking redraw allows a slow backlight/panel to settle.
+          +        // Limit this to software-overlay sleep with an actual backlight cutoff.
+          +        if (m_last_sleep_mechanism == SleepMechanism::SoftwareOverlay &&
+          +            m_sleep_backlight_off && backlight && backlight->is_available()) {
+          +            if (auto* timer = lv_timer_create([](lv_timer_t*) {
+          +                    if (lv_is_initialized() && lv_screen_active() &&
+          +                        lv_display_get_inactive_time(nullptr) < 2000) {
+          +                        lv_obj_invalidate(lv_screen_active());
+          +                        lv_refr_now(nullptr);
+          +                        spdlog::debug("[DisplaySleep] Deferred post-backlight wake redraw");
+          +                    }
+          +                }, 250, nullptr)) {
+          +                lv_timer_set_repeat_count(timer, 1);
+          +            }
+          +        }
+          +    }
+          +
+               spdlog::info("[DisplaySleep] Display woken from {}, brightness restored to {}%",
+                            was_sleeping ? "sleep" : "dim", brightness);
+           
+          PATCH
+          git apply --check /tmp/wake-redraw.patch
+          git apply /tmp/wake-redraw.patch
+          git diff --check
+          git diff --stat
+
+      - name: Prepare runner disk and swap
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo fallocate -l 16G /swapfile-helix || sudo dd if=/dev/zero of=/swapfile-helix bs=1M count=16384
+          sudo chmod 600 /swapfile-helix
+          sudo mkswap /swapfile-helix
+          sudo swapon /swapfile-helix
+          free -h
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build Bullseye ARM64 toolchain
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            if docker buildx build --load -t helixscreen/toolchain-pi -f docker/Dockerfile.pi docker/; then
+              exit 0
+            fi
+            sleep 60
+          done
+          exit 1
+
+      - name: Compile Raspberry Pi framebuffer binary
+        run: |
+          docker run --rm -v "$PWD":/src -w /src helixscreen/toolchain-pi             make PLATFORM_TARGET=pi-fbdev HELIX_PACKAGING=1 SKIP_OPTIONAL_DEPS=1 -j2
+          sudo chown -R "$(id -u):$(id -g)" build/
+
+      - name: Verify executable and checksum
+        run: |
+          cd build/pi-fbdev/bin
+          test -x helix-screen
+          file helix-screen
+          readelf -h helix-screen | grep AArch64
+          sha256sum helix-screen > helix-screen.sha256
+
+      - name: Upload experimental binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: helixscreen-fc308b7-pi-fbdev-wake-fix
+          path: |
+            build/pi-fbdev/bin/helix-screen
+            build/pi-fbdev/bin/helix-screen.sha256
+          if-no-files-found: error
+          retention-days: 7
